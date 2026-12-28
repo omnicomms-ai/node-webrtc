@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <iosfwd>
 #include <memory>
+#include <src/rtc_base/ref_counted_object.h>
 #include <type_traits>
 #include <vector>
 
@@ -150,13 +151,15 @@ public:
 
   // Blocks until the Renderer refuses to receive data.
   // Returns false if |timeout_ms| passes before that happens.
-  bool WaitForPlayoutEnd(int timeout_ms = rtc::Event::kForever) override {
+  bool WaitForPlayoutEnd(
+      webrtc::TimeDelta timeout_ms = rtc::Event::kForever) override {
     return done_rendering_.Wait(timeout_ms);
   }
 
   // Blocks until the Recorder stops producing data.
   // Returns false if |timeout_ms| passes before that happens.
-  bool WaitForRecordingEnd(int timeout_ms = rtc::Event::kForever) override {
+  bool WaitForRecordingEnd(
+      webrtc::TimeDelta timeout_ms = rtc::Event::kForever) override {
     return done_capturing_.Wait(timeout_ms);
   }
 
@@ -277,9 +280,11 @@ public:
       : sampling_frequency_in_hz_(sampling_frequency_in_hz),
         num_channels_(num_channels) {}
 
-  int SamplingFrequency() const override { return sampling_frequency_in_hz_; }
+  [[nodiscard]] int SamplingFrequency() const override {
+    return sampling_frequency_in_hz_;
+  }
 
-  int NumChannels() const override { return num_channels_; }
+  [[nodiscard]] int NumChannels() const override { return num_channels_; }
 
   bool Capture(rtc::BufferT<int16_t> *buffer) override {
     buffer->SetData(
@@ -297,6 +302,26 @@ private:
   const int num_channels_;
 };
 
+class DiscardRendererImpl final
+    : public webrtc::TestAudioDeviceModule::Renderer {
+public:
+  DiscardRendererImpl(int sampling_frequency_in_hz, int num_channels)
+      : sampling_frequency_in_hz_(sampling_frequency_in_hz),
+        num_channels_(num_channels) {}
+
+  [[nodiscard]] int SamplingFrequency() const override {
+    return sampling_frequency_in_hz_;
+  }
+
+  [[nodiscard]] int NumChannels() const override { return num_channels_; }
+
+  bool Render(rtc::ArrayView<const int16_t> /*data*/) override { return true; }
+
+private:
+  int sampling_frequency_in_hz_;
+  const int num_channels_;
+};
+
 } // namespace
 
 size_t TestAudioDeviceModule::SamplesPerFrame(int sampling_frequency_in_hz) {
@@ -308,8 +333,9 @@ TestAudioDeviceModule::CreateTestAudioDeviceModule(
     std::unique_ptr<webrtc::TestAudioDeviceModule::Capturer> capturer,
     std::unique_ptr<webrtc::TestAudioDeviceModule::Renderer> renderer,
     float speed) {
-  return new rtc::RefCountedObject<TestAudioDeviceModuleImpl>(
-      std::move(capturer), std::move(renderer), speed);
+  return rtc::scoped_refptr<rtc::RefCountedObject<TestAudioDeviceModuleImpl>>(
+      new rtc::RefCountedObject<TestAudioDeviceModuleImpl>(
+          std::move(capturer), std::move(renderer), speed));
 }
 
 std::unique_ptr<webrtc::TestAudioDeviceModule::Capturer>
@@ -318,6 +344,13 @@ TestAudioDeviceModule::CreateZeroCapturer(
     int sampling_frequency_in_hz, int num_channels) {
   return std::make_unique<ZeroCapturerImpl>(sampling_frequency_in_hz,
                                             num_channels);
+}
+
+std::unique_ptr<webrtc::TestAudioDeviceModule::Renderer>
+TestAudioDeviceModule::CreateDiscardRenderer(int sampling_frequency_in_hz,
+                                             int num_channels) {
+  return std::make_unique<DiscardRendererImpl>(sampling_frequency_in_hz,
+                                               num_channels);
 }
 
 } // namespace node_webrtc

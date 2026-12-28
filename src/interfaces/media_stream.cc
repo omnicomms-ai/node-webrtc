@@ -9,12 +9,12 @@
 
 #include <algorithm>
 #include <iterator>
+#include <webrtc/api/media_stream_interface.h>
 #include <webrtc/api/peer_connection_interface.h>
 #include <webrtc/api/scoped_refptr.h>
 
 #include "src/converters.hh"
 #include "src/converters/arguments.hh"
-#include "src/converters/interfaces.hh"
 #include "src/converters/napi.hh"
 #include "src/dictionaries/node_webrtc/rtc_media_stream_init.hh"
 #include "src/functional/either.hh"
@@ -35,7 +35,7 @@ MediaStream::Impl::Impl(PeerConnectionFactory *factory)
           _factory->factory()->CreateLocalMediaStream(rtc::CreateRandomUuid())),
       _shouldReleaseFactory(!factory) {}
 
-MediaStream::Impl::Impl(std::vector<MediaStreamTrack *> &&tracks,
+MediaStream::Impl::Impl(std::vector<MediaStreamTrack *> &tracks,
                         PeerConnectionFactory *factory)
     : _factory(factory          ? factory
                : tracks.empty() ? PeerConnectionFactory::GetOrCreateDefault()
@@ -44,20 +44,19 @@ MediaStream::Impl::Impl(std::vector<MediaStreamTrack *> &&tracks,
           _factory->factory()->CreateLocalMediaStream(rtc::CreateRandomUuid())),
       _shouldReleaseFactory(!factory && tracks.empty()) {
   for (auto const &track : tracks) {
-    if (track->track()->kind() == track->track()->kAudioKind) {
-      auto audioTrack =
-          static_cast<webrtc::AudioTrackInterface *>(track->track().get());
-      _stream->AddTrack(audioTrack);
-    } else {
-      auto videoTrack =
-          static_cast<webrtc::VideoTrackInterface *>(track->track().get());
-      _stream->AddTrack(videoTrack);
+    auto const kind = track->track()->kind();
+    if (kind == webrtc::AudioTrackInterface::kAudioKind) {
+      _stream->AddTrack(rtc::scoped_refptr<webrtc::AudioTrackInterface>(
+          static_cast<webrtc::AudioTrackInterface *>(track->track().get())));
+    } else if (kind == webrtc::VideoTrackInterface::kVideoKind) {
+      _stream->AddTrack(rtc::scoped_refptr<webrtc::VideoTrackInterface>(
+          static_cast<webrtc::VideoTrackInterface *>(track->track().get())));
     }
   }
 }
 
 MediaStream::Impl::Impl(
-    rtc::scoped_refptr<webrtc::MediaStreamInterface> &&stream,
+    rtc::scoped_refptr<webrtc::MediaStreamInterface> &stream,
     PeerConnectionFactory *factory)
     : _factory(factory ? factory : PeerConnectionFactory::GetOrCreateDefault()),
       _stream(stream), _shouldReleaseFactory(!factory) {}
@@ -119,13 +118,13 @@ MediaStream::MediaStream(const Napi::CallbackInfo &info)
     // FIXME(mroberts): There is a safer way to do this.
     auto factory = PeerConnectionFactory::Unwrap(std::get<0>(pair));
     auto stream = *std::get<1>(pair).Data();
-    _impl = MediaStream::Impl(std::move(stream), factory);
+    _impl = MediaStream::Impl(stream, factory);
   } else {
     auto either2 = either1.UnsafeFromRight();
     if (either2.IsLeft()) {
       // 2. Local MediaStream, Array of MediaStreamTracks
       auto tracks = either2.UnsafeFromLeft();
-      _impl = MediaStream::Impl(std::move(tracks));
+      _impl = MediaStream::Impl(tracks);
     } else {
       auto either3 = either2.UnsafeFromRight();
       if (either3.IsLeft()) {
@@ -143,10 +142,10 @@ MediaStream::MediaStream(const Napi::CallbackInfo &info)
         // live until the end of this block. So it's safe to convert them back
         // into pointers and call the _impl constructor
         std::vector<MediaStreamTrack *> raw_tracks;
-        std::transform(
-            tracks.begin(), tracks.end(), std::back_inserter(raw_tracks),
-            [](auto track) -> auto{ return track; });
-        _impl = MediaStream::Impl(std::move(raw_tracks), factory);
+        std::transform(tracks.begin(), tracks.end(),
+                       std::back_inserter(raw_tracks),
+                       [](auto track) -> auto { return track; });
+        _impl = MediaStream::Impl(raw_tracks, factory);
       } else {
         // Check if RTCMediaStreamInit was provided
         auto maybeMediaStreamInit = either3.UnsafeFromRight();
@@ -239,9 +238,11 @@ Napi::Value MediaStream::AddTrack(const Napi::CallbackInfo &info) {
   auto stream = _impl._stream;
   auto track = mediaStreamTrack->track();
   if (track->kind() == track->kAudioKind) {
-    stream->AddTrack(static_cast<webrtc::AudioTrackInterface *>(track.get()));
-  } else {
-    stream->AddTrack(static_cast<webrtc::VideoTrackInterface *>(track.get()));
+    stream->AddTrack(rtc::scoped_refptr<webrtc::AudioTrackInterface>(
+        static_cast<webrtc::AudioTrackInterface *>(track.get())));
+  } else if (track->kind() == track->kVideoKind) {
+    stream->AddTrack(rtc::scoped_refptr<webrtc::VideoTrackInterface>(
+        static_cast<webrtc::VideoTrackInterface *>(track.get())));
   }
   return info.Env().Undefined();
 }
@@ -254,11 +255,11 @@ Napi::Value MediaStream::RemoveTrack(const Napi::CallbackInfo &info) {
   if (track->kind() == track->kAudioKind) {
     // TODO(jack): also make these remove from the _track_wrap, so we don't keep
     // around old tracks
-    stream->RemoveTrack(
-        static_cast<webrtc::AudioTrackInterface *>(track.get()));
+    stream->RemoveTrack(rtc::scoped_refptr<webrtc::AudioTrackInterface>(
+        static_cast<webrtc::AudioTrackInterface *>(track.get())));
   } else {
-    stream->RemoveTrack(
-        static_cast<webrtc::VideoTrackInterface *>(track.get()));
+    stream->RemoveTrack(rtc::scoped_refptr<webrtc::VideoTrackInterface>(
+        static_cast<webrtc::VideoTrackInterface *>(track.get())));
   }
   return info.Env().Undefined();
 }
@@ -275,9 +276,10 @@ Napi::Value MediaStream::Clone(const Napi::CallbackInfo &info) {
       clonedStream->AddTrack(clonedTrack);
     } else {
       auto videoTrack = static_cast<webrtc::VideoTrackInterface *>(track.get());
-      auto source = videoTrack->GetSource();
+      auto source = rtc::scoped_refptr<webrtc::VideoTrackSourceInterface>(
+          videoTrack->GetSource());
       auto clonedTrack = _impl._factory->factory()->CreateVideoTrack(
-          rtc::CreateRandomUuid(), source);
+          source, rtc::CreateRandomUuid());
       clonedStream->AddTrack(clonedTrack);
     }
   }

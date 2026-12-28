@@ -21,7 +21,6 @@
 #include <webrtc/modules/audio_device/include/fake_audio_device.h>
 #include <webrtc/modules/audio_device/include/test_audio_device.h>
 #include <webrtc/p2p/base/basic_packet_socket_factory.h>
-#include <webrtc/rtc_base/location.h>
 #include <webrtc/rtc_base/ssl_adapter.h>
 #include <webrtc/rtc_base/thread.h>
 
@@ -65,24 +64,30 @@ PeerConnectionFactory::PeerConnectionFactory(const Napi::CallbackInfo &info)
   assert(result);
   (void)result;
 
-  _audioDeviceModule =
-      _workerThread->Invoke<rtc::scoped_refptr<webrtc::AudioDeviceModule>>(
-          RTC_FROM_HERE, [audioLayer]() {
-            return audioLayer
-                .Map([](auto audioLayer) {
-                  // TODO(mroberts): I'm just trying to get this to compile
-                  // right now. We need to call something like
-                  // CreateDefaultTaskQueueFactory(). This code is currently
-                  // unused, though.
-                  return webrtc::AudioDeviceModule::Create(audioLayer, nullptr);
-                })
-                .Or([]() {
-                  return BufferedAudioDeviceModule::Create(
-                      BufferedAudioDeviceModule::CreateZeroCapturer(48000, 1),
-                      webrtc::TestAudioDeviceModule::CreateDiscardRenderer(
-                          48000));
-                });
-          });
+  // Merge of two changes to this call (staging, 2026-12-27):
+  //  - upstream moved to WebRTC M114, where Thread::Invoke<T>(RTC_FROM_HERE, …)
+  //    is gone and BlockingCall(…) replaces it;
+  //  - this fork replaced the default audio module with its own
+  //    BufferedAudioDeviceModule (the paced playout the AI's audio relies on).
+  // Both are kept: upstream's call, this fork's module, with the renderer the
+  // module's Create() takes (WebRTC's own webrtc::TestAudioDeviceModule, as
+  // before the merge). NOT COMPILED: BufferedAudioDeviceModule was written
+  // against M98 and has not been built against M114.
+  _audioDeviceModule = _workerThread->BlockingCall([audioLayer]() {
+    return audioLayer
+        .Map([](auto audioLayer) {
+          // TODO(mroberts): I'm just trying to get this to compile
+          // right now. We need to call something like
+          // CreateDefaultTaskQueueFactory(). This code is currently
+          // unused, though.
+          return webrtc::AudioDeviceModule::Create(audioLayer, nullptr);
+        })
+        .Or([]() {
+          return BufferedAudioDeviceModule::Create(
+              BufferedAudioDeviceModule::CreateZeroCapturer(48000, 1),
+              webrtc::TestAudioDeviceModule::CreateDiscardRenderer(48000));
+        });
+  });
 
   _signalingThread = rtc::Thread::Create();
   assert(_signalingThread);
@@ -98,7 +103,7 @@ PeerConnectionFactory::PeerConnectionFactory(const Napi::CallbackInfo &info)
 
   _factory = webrtc::CreatePeerConnectionFactory(
       _workerThread.get(), _workerThread.get(), _signalingThread.get(),
-      _audioDeviceModule.get(), webrtc::CreateBuiltinAudioEncoderFactory(),
+      _audioDeviceModule, webrtc::CreateBuiltinAudioEncoderFactory(),
       webrtc::CreateBuiltinAudioDecoderFactory(),
       webrtc::CreateBuiltinVideoEncoderFactory(),
       webrtc::CreateBuiltinVideoDecoderFactory(), nullptr, nullptr);
@@ -120,8 +125,7 @@ PeerConnectionFactory::PeerConnectionFactory(const Napi::CallbackInfo &info)
 PeerConnectionFactory::~PeerConnectionFactory() {
   _factory = nullptr;
 
-  _workerThread->Invoke<void>(RTC_FROM_HERE,
-                              [this]() { this->_audioDeviceModule = nullptr; });
+  _workerThread->BlockingCall([this]() { this->_audioDeviceModule = nullptr; });
 
   _workerThread->Stop();
   _signalingThread->Stop();

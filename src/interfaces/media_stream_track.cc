@@ -8,6 +8,8 @@
 #include "src/interfaces/media_stream_track.hh"
 
 #include <node-addon-api/napi.h>
+#include <src/api/scoped_refptr.h>
+#include <src/third_party/abseil-cpp/absl/strings/string_view.h>
 #include <webrtc/api/media_stream_interface.h>
 #include <webrtc/api/peer_connection_interface.h>
 #include <webrtc/rtc_base/helpers.h>
@@ -72,7 +74,7 @@ void MediaStreamTrack::Stop() {
   // there is a deadlock :)
   auto thisCopy = static_cast<webrtc::ObserverInterface *>(this);
   rtc::scoped_refptr<webrtc::MediaStreamTrackInterface> trackCopy = _track;
-  _factory->SignalingThread()->PostTask(RTC_FROM_HERE, [=]() { // NOLINT
+  _factory->SignalingThread()->PostTask([=]() { // NOLINT
     trackCopy->UnregisterObserver(thisCopy);
   });
   _ended = true;
@@ -144,8 +146,9 @@ Napi::Value MediaStreamTrack::Clone(const Napi::CallbackInfo &) {
         _factory->factory()->CreateAudioTrack(label, audioTrack->GetSource());
   } else {
     auto videoTrack = static_cast<webrtc::VideoTrackInterface *>(_track.get());
-    clonedTrack =
-        _factory->factory()->CreateVideoTrack(label, videoTrack->GetSource());
+    auto source = rtc::scoped_refptr<webrtc::VideoTrackSourceInterface>(
+        videoTrack->GetSource());
+    clonedTrack = _factory->factory()->CreateVideoTrack(source, label);
   }
   auto clonedMediaStreamTrack = wrap()->GetOrCreate(_factory, clonedTrack);
   if (_ended) {
@@ -162,31 +165,29 @@ Napi::Value MediaStreamTrack::JsStop(const Napi::CallbackInfo &info) {
 Napi::Value MediaStreamTrack::GetSettings(const Napi::CallbackInfo &info) {
   // FIXME(jack): find some way to get the real settings.
   if (_track->kind() == _track->kAudioKind) {
-    auto settings = AudioMediaTrackSettings{
-        "FakeAudioDevice",  // deviceId
-        "FakeDeviceGroup",  // groupId
-        false,              // autoGainControl
-        false,              // echoCancellation
-        false,              // noiseSuppression
-        1,                  // channelCount
-        48000,              // sampleRate
-        16,                 // sampleSize
-        0.0,                // latency
-        0.25,               // volume
-    };
+    auto settings = AudioMediaTrackSettings{};
+    settings.deviceId = "FakeAudioDevice";
+    settings.groupId = "FakeDeviceGroup";
+    settings.autoGainControl = false;
+    settings.echoCancellation = false;
+    settings.noiseSuppression = false;
+    settings.channelCount = 1;
+    settings.sampleRate = 48000;
+    settings.sampleSize = 16;
+    settings.latency = 0.0;
+    settings.volume = 0.25;
     CONVERT_OR_THROW_AND_RETURN_NAPI(info.Env(), settings, result, Napi::Value)
     return result;
   }
   assert(_track->kind() == _track->kVideoKind);
-  auto settings = VideoMediaTrackSettings{
-      "FakeVideoDevice",  // deviceId
-      "FakeDeviceGroup",  // groupId
-      480,                // height
-      640,                // width
-      640.0 / 480.0,      // aspectRatio
-      30.0,               // frameRate
-      "user",             // facingMode
-  };
+  auto settings = VideoMediaTrackSettings{};
+  settings.deviceId = "FakeVideoDevice";
+  settings.groupId = "FakeDeviceGroup";
+  settings.height = 480;
+  settings.width = 640;
+  settings.aspectRatio = 640.0 / 480.0;
+  settings.frameRate = 30.0;
+  settings.facingMode = "user";
   CONVERT_OR_THROW_AND_RETURN_NAPI(info.Env(), settings, result, Napi::Value)
   return result;
 }

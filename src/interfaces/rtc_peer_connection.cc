@@ -109,8 +109,19 @@ RTCPeerConnection::RTCPeerConnection(const Napi::CallbackInfo &info)
 }
 
 RTCPeerConnection::~RTCPeerConnection() {
-  _jinglePeerConnection = nullptr;
+  // Clear the wrap caches before releasing the WebRTC peer connection.
+  // This releases all scoped_refptr references to WebRTC objects while
+  // the signaling thread may still be active, preventing crashes during
+  // cleanup.
+  _data_channel_wrap.clear();
+  _stream_wrap.clear();
+  _receiver_wrap.clear();
+  _transceiver_wrap.clear();
+  _sender_wrap.clear();
+  _transport_wrap.clear();
   _channels.clear();
+
+  _jinglePeerConnection = nullptr;
   if (_factory) {
     if (_shouldReleaseFactory) {
       PeerConnectionFactory::Release();
@@ -229,13 +240,17 @@ void RTCPeerConnection::OnAddTrack(
     const std::vector<rtc::scoped_refptr<webrtc::MediaStreamInterface>>
         &streams) {
 // TODO(jack): once libwebrtc fully deprecates kPlanB, we can remove this
+#ifndef _MSC_VER
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#endif
   if (_jinglePeerConnection->GetConfiguration().sdp_semantics !=
       webrtc::SdpSemantics::kPlanB) {
     return;
   }
+#ifndef _MSC_VER
 #pragma clang diagnostic pop
+#endif
   Dispatch(CreateCallback<RTCPeerConnection>([this, receiver, streams]() {
     if (_factory == nullptr) {
       // We have closed, but have not processed close event to stop the event
@@ -383,7 +398,7 @@ Napi::Value RTCPeerConnection::RemoveTrack(const Napi::CallbackInfo &info) {
         .ThrowAsJavaScriptException();
     return env.Undefined();
   }
-  auto error = _jinglePeerConnection->RemoveTrackNew(sender->sender());
+  auto error = _jinglePeerConnection->RemoveTrackOrError(sender->sender());
   if (!error.ok()) {
     CONVERT_OR_THROW_AND_RETURN_NAPI(info.Env(), &error, result, Napi::Value)
     Napi::Error(info.Env(), result).ThrowAsJavaScriptException();
@@ -416,7 +431,7 @@ Napi::Value RTCPeerConnection::CreateOffer(const Napi::CallbackInfo &info) {
 
   auto observer =
       rtc::make_ref_counted<CreateSessionDescriptionObserver>(this, deferred);
-  _jinglePeerConnection->CreateOffer(observer,
+  _jinglePeerConnection->CreateOffer(observer.get(),
                                      maybeOptions.UnsafeFromValid().options);
 
   return deferred.Promise();
@@ -512,7 +527,8 @@ RTCPeerConnection::SetRemoteDescription(const Napi::CallbackInfo &info) {
 
   auto observer =
       rtc::make_ref_counted<SetSessionDescriptionObserver>(this, deferred);
-  _jinglePeerConnection->SetRemoteDescription(observer, description.release());
+  _jinglePeerConnection->SetRemoteDescription(observer.get(),
+                                              description.release());
 
   return deferred.Promise();
 }
@@ -732,7 +748,7 @@ Napi::Value RTCPeerConnection::GetStats(const Napi::CallbackInfo &info) {
     }
   } else {
     // null selector
-    _jinglePeerConnection->GetStats(callback);
+    _jinglePeerConnection->GetStats(callback.get());
   }
 
   return deferred.Promise();
@@ -777,6 +793,17 @@ Napi::Value RTCPeerConnection::Close(const Napi::CallbackInfo &info) {
       channel->OnPeerConnectionClosed();
     }
   }
+
+  // Clear the wrap caches before releasing the WebRTC peer connection.
+  // This releases all scoped_refptr references to WebRTC objects while
+  // the signaling thread is still active, preventing crashes during cleanup.
+  _data_channel_wrap.clear();
+  _stream_wrap.clear();
+  _receiver_wrap.clear();
+  _transceiver_wrap.clear();
+  _sender_wrap.clear();
+  _transport_wrap.clear();
+  _channels.clear();
 
   _jinglePeerConnection = nullptr;
 

@@ -10,12 +10,17 @@ macro(assign_bool var)
   endif()
 endmacro()
 
-assign_bool(use_custom_libcxx NOT WIN32)
+assign_bool(use_custom_libcxx "TRUE")
 assign_bool(is_arm32 "y$ENV{TARGET_ARCH}" STREQUAL "yarm")
 assign_bool(is_arm64 "y$ENV{TARGET_ARCH}" STREQUAL "yarm64")
 
 if (APPLE AND ${is_arm64})
   set(CMAKE_OSX_ARCHITECTURES "arm64" CACHE INTERNAL "" FORCE)
+endif()
+
+if (WIN32 AND ${use_custom_libcxx})
+  set(CMAKE_C_COMPILER "clang-cl" CACHE STRING "" FORCE)
+  set(CMAKE_CXX_COMPILER "clang-cl" CACHE STRING "" FORCE)
 endif()
 
 set(MODULE wrtc)
@@ -32,7 +37,7 @@ ExternalProject_Add(
   project_depot_tools
 
   GIT_REPOSITORY    https://chromium.googlesource.com/chromium/tools/depot_tools.git
-  GIT_TAG           495b23b39aaba2ca3b55dd27cadc523f1cb17ee6
+  GIT_TAG           4ce8ba39a3488397a2d1494f167020f21de502f3
 
   PREFIX            ${CMAKE_BINARY_DIR}/external/depot_tools/prefix
   TMP_DIR           ${CMAKE_BINARY_DIR}/external/depot_tools/tmp
@@ -58,45 +63,67 @@ set(libwebrtc_src_dir ${CMAKE_BINARY_DIR}/external/libwebrtc/download/src)
 add_library(libc++ OBJECT IMPORTED)
 add_dependencies(libc++ libwebrtc)
 
+if(WIN32)
+  set(obj_ext .obj)
+else()
+  set(obj_ext .o)
+endif()
+
 set(libc++_objects
-  algorithm.o
-  any.o
-  atomic.o
-  barrier.o
-  bind.o
-  charconv.o
-  chrono.o
-  condition_variable.o
-  condition_variable_destructor.o
-  debug.o
-  exception.o
-  functional.o
-  future.o
-  hash.o
-  ios.instantiations.o
-  ios.o
-  iostream.o
-  locale.o
-  memory.o
-  mutex.o
-  mutex_destructor.o
-  new.o
-  optional.o
-  random.o
-  random_shuffle.o
-  regex.o
-  shared_mutex.o
-  stdexcept.o
-  string.o
-  strstream.o
-  system_error.o
-  thread.o
-  typeinfo.o
-  utility.o
-  valarray.o
-  variant.o
-  vector.o
+  algorithm${obj_ext}
+  any${obj_ext}
+  atomic${obj_ext}
+  barrier${obj_ext}
+  bind${obj_ext}
+  charconv${obj_ext}
+  chrono${obj_ext}
+  condition_variable${obj_ext}
+  condition_variable_destructor${obj_ext}
+  d2fixed${obj_ext}
+  d2s${obj_ext}
+  exception${obj_ext}
+  f2s${obj_ext}
+  format${obj_ext}
+  functional${obj_ext}
+  future${obj_ext}
+  hash${obj_ext}
+  ios.instantiations${obj_ext}
+  ios${obj_ext}
+  iostream${obj_ext}
+  locale${obj_ext}
+  memory${obj_ext}
+  mutex${obj_ext}
+  mutex_destructor${obj_ext}
+  new${obj_ext}
+  optional${obj_ext}
+  random${obj_ext}
+  random_shuffle${obj_ext}
+  regex${obj_ext}
+  shared_mutex${obj_ext}
+  stdexcept${obj_ext}
+  string${obj_ext}
+  strstream${obj_ext}
+  system_error${obj_ext}
+  thread${obj_ext}
+  typeinfo${obj_ext}
+  utility${obj_ext}
+  valarray${obj_ext}
+  variant${obj_ext}
+  vector${obj_ext}
+  verbose_abort${obj_ext}
 )
+
+if(WIN32)
+  list(APPEND libc++_objects
+    legacy_debug_handler${obj_ext}
+    legacy_pointer_safety${obj_ext}
+    locale_win32${obj_ext}
+    support${obj_ext}
+    thread_win32${obj_ext}
+    verbose_abort${obj_ext}
+  )
+endif()
+
 list(TRANSFORM libc++_objects PREPEND ${libwebrtc_binary_dir}/obj/buildtools/third_party/libc++/libc++/)
 
 set_property(TARGET libc++ APPEND PROPERTY IMPORTED_CONFIGURATIONS DEBUG)
@@ -146,12 +173,17 @@ set_target_properties(libc++abi PROPERTIES IMPORTED_OBJECTS_DEBUG "${libc++abi_o
 # libwebrtc
 # -----------------------------------------------------------------------------
 
+# https://chromiumdash.appspot.com/branches
 # M87: branch-heads/4280
 # M91: branch-heads/4472
 # M92: branch-heads/4515
 # M94: branch-heads/4606
 # M98: branch-heads/4758
-set(WEBRTC_REVISION branch-heads/4758)
+# M102: branch-heads/5005
+# M106: branch-heads/5249
+# M110: branch-heads/5481
+# M114: branch-heads/5735
+set(WEBRTC_REVISION branch-heads/5735)
 
 file(STRINGS nix.gni NIX_GN_GEN_ARGS)
 list(APPEND GN_GEN_ARGS
@@ -161,9 +193,19 @@ list(APPEND GN_GEN_ARGS
   rtc_include_pulse_audio=false
   rtc_include_tests=false
   use_lld=false
-  "target_cpu=\"$ENV{TARGET_ARCH}\""
   "${NIX_GN_GEN_ARGS}"
 )
+
+if (WIN32)
+  # The escaping is very strange here
+  list(APPEND GN_GEN_ARGS
+    "target_cpu=\\\"$ENV{TARGET_ARCH}\\\""
+  )
+else()
+  list(APPEND GN_GEN_ARGS
+    "target_cpu=\"$ENV{TARGET_ARCH}\""
+  )
+endif()
 
 if (${use_custom_libcxx})
   list(APPEND GN_GEN_ARGS
@@ -206,15 +248,19 @@ endif()
 
 if (WIN32)
   set(byproducts
+    ${libc++_objects}
     ${libwebrtc_binary_dir}/obj/webrtc.lib
-    ${libwebrtc_binary_dir}/obj/pc/peerconnection.lib
+    ${libwebrtc_binary_dir}/obj/api/libjingle_peerconnection_api.lib
   )
 else()
   set(byproducts
     ${libc++_objects}
     ${libc++abi_objects}
     ${libwebrtc_binary_dir}/obj/libwebrtc.a
-    ${libwebrtc_binary_dir}/obj/pc/libpeerconnection.a
+    ${libwebrtc_binary_dir}/obj/api/libjingle_peerconnection_api.a
+    ${libwebrtc_binary_dir}/obj/api/video_codecs/libbuiltin_video_encoder_factory.a
+    ${libwebrtc_binary_dir}/obj/api/video_codecs/libbuiltin_video_decoder_factory.a
+    ${libwebrtc_binary_dir}/obj/media/librtc_internal_video_codecs.a
   )
 endif()
 
@@ -257,10 +303,23 @@ add_library(libpeerconnection STATIC IMPORTED)
 add_dependencies(libpeerconnection project_libwebrtc)
 
 if(WIN32)
-  set_property(TARGET libpeerconnection PROPERTY IMPORTED_LOCATION "${libwebrtc_binary_dir}/obj/pc/peerconnection.lib")
+  set_property(TARGET libpeerconnection PROPERTY IMPORTED_LOCATION "${libwebrtc_binary_dir}/obj/api/libjingle_peerconnection_api.lib")
 else()
-  set_property(TARGET libpeerconnection PROPERTY IMPORTED_LOCATION "${libwebrtc_binary_dir}/obj/pc/libpeerconnection.a")
+  set_property(TARGET libpeerconnection PROPERTY IMPORTED_LOCATION "${libwebrtc_binary_dir}/obj/api/libjingle_peerconnection_api.a")
 endif()
+
+# Video codec factories (audio factories are already in libwebrtc.a)
+add_library(libbuiltin_video_encoder_factory STATIC IMPORTED)
+add_dependencies(libbuiltin_video_encoder_factory project_libwebrtc)
+set_property(TARGET libbuiltin_video_encoder_factory PROPERTY IMPORTED_LOCATION "${libwebrtc_binary_dir}/obj/api/video_codecs/libbuiltin_video_encoder_factory.a")
+
+add_library(libbuiltin_video_decoder_factory STATIC IMPORTED)
+add_dependencies(libbuiltin_video_decoder_factory project_libwebrtc)
+set_property(TARGET libbuiltin_video_decoder_factory PROPERTY IMPORTED_LOCATION "${libwebrtc_binary_dir}/obj/api/video_codecs/libbuiltin_video_decoder_factory.a")
+
+add_library(librtc_internal_video_codecs STATIC IMPORTED)
+add_dependencies(librtc_internal_video_codecs project_libwebrtc)
+set_property(TARGET librtc_internal_video_codecs PROPERTY IMPORTED_LOCATION "${libwebrtc_binary_dir}/obj/media/librtc_internal_video_codecs.a")
 
 set(libc++_include_dir
   "${libwebrtc_source_dir}/src/buildtools/third_party/libc++/trunk/include"
@@ -286,7 +345,7 @@ ExternalProject_Add(
   project_catch2
 
   GIT_REPOSITORY    https://github.com/catchorg/Catch2.git
-  GIT_TAG           a1cdff4f188170c5b0aa3d5d217b60d821f237df
+  GIT_TAG           ee1450f268dfd5c13aa8670ba97e93cabaf2e15d
 
   PREFIX            ${CMAKE_BINARY_DIR}/external/catch2/prefix
   TMP_DIR           ${CMAKE_BINARY_DIR}/external/catch2/tmp
@@ -310,7 +369,7 @@ file(GLOB_RECURSE MODULE_SRC src/*.cc src/*.hh)
 add_library(${MODULE} SHARED ${MODULE_SRC} ${CMAKE_JS_SRC})
 set_target_properties(${MODULE} PROPERTIES PREFIX "" SUFFIX ".node")
 
-set_property(TARGET ${MODULE} PROPERTY CXX_STANDARD 17)
+set_property(TARGET ${MODULE} PROPERTY CXX_STANDARD 20)
 
 # NOTE(mroberts): Workaround for
 #
@@ -341,6 +400,9 @@ target_link_libraries(${MODULE} PRIVATE
   ${CMAKE_THREAD_LIBS_INIT}
   libpeerconnection
   libwebrtc
+  libbuiltin_video_encoder_factory
+  libbuiltin_video_decoder_factory
+  librtc_internal_video_codecs
   ${CMAKE_JS_LIB}
 )
 
@@ -361,8 +423,33 @@ if(WIN32)
     winmm.lib
     wmcodecdspuuid.lib
     ws2_32.lib
+    Iphlpapi.lib
     delayimp.lib
   )
+
+  if (${use_custom_libcxx})
+    target_include_directories(${MODULE} SYSTEM PRIVATE
+      ${libc++_include_dir}
+    )
+
+    target_link_libraries(${MODULE} PRIVATE
+      libc++
+    )
+
+    target_link_options(${MODULE} PRIVATE
+      /defaultlib:libcmt
+      /defaultlib:libcpmt
+      /nodefaultlib:libc++
+      /nodefaultlib:c++
+    )
+
+    target_compile_definitions(${MODULE} PRIVATE
+      -D_LIBCPP_ABI_NAMESPACE=Cr
+      -D_LIBCPP_ABI_VERSION=2
+      -D_LIBCPP_DISABLE_VISIBILITY_ANNOTATIONS
+      -D_LIBCPP_HAS_NO_VENDOR_AVAILABILITY_ANNOTATIONS
+    )
+  endif()
 
   target_compile_definitions(${MODULE} PRIVATE
     -D_WINSOCKAPI_
@@ -381,6 +468,7 @@ else()
   target_compile_options(${MODULE} PRIVATE
     -fno-rtti
     -fvisibility=hidden
+    -fsafe-buffer-usage-suggestions
     -Wall
     -Wextra
     -Wpedantic
@@ -415,12 +503,14 @@ else()
     )
 
     target_compile_options(${MODULE} PRIVATE
+      -nostdlib++
       -nostdinc++
       -nodefaultlibs
     )
 
     target_compile_definitions(${MODULE} PRIVATE
-      -D_LIBCPP_ABI_UNSTABLE
+      -D_LIBCPP_ABI_NAMESPACE=Cr
+      -D_LIBCPP_ABI_VERSION=2
     )
   endif()
 

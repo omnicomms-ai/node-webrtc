@@ -19,7 +19,7 @@ IF DEFINED VS_INSTALL (
 )
 
 ECHO ninja
-call autoninja webrtc libjingle_peerconnection
+call autoninja webrtc libjingle_peerconnection libc++ libc++abi builtin_video_encoder_factory builtin_video_decoder_factory rtc_internal_video_codecs
 IF %ERRORLEVEL% NEQ 0 GOTO ERROR
 
 GOTO DONE
