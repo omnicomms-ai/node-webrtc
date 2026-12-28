@@ -38,6 +38,41 @@ case "$(uname -s)" in
     fi
 esac
 
+# macOS: let crc32c's arm64 file use the AES instructions it calls.
+#
+# What: adds the `+aes` target feature to the compiler flags of
+#       third_party/crc32c's crc32c_arm64 source set, beside the `+crc` and
+#       `+crypto` that libwebrtc M98 already passes.
+# Why:  crc32c_arm64.cc calls vmull_p64, which needs AES. M98 enables it
+#       through `+crypto`, and the clang in Xcode 16 no longer takes `+crypto`
+#       to include `+aes`, so the file fails with "always_inline function
+#       'vmull_p64' requires target feature 'aes'" (the macos-15 runner,
+#       2026-12-28). Chromium's current BUILD.gn carries this same extra flag.
+#       Only on macOS: the Linux builds use libwebrtc's bundled clang, which
+#       compiles the file as it is. Refuses to guess if the block is not the
+#       one expected, and does nothing when the flag is already there.
+case "$(uname -s)" in
+  Darwin*)
+    crc32c_gn=third_party/crc32c/BUILD.gn
+    if ! grep -q '"+aes"' "$crc32c_gn"; then
+      python3 - "$crc32c_gn" <<'PY'
+import sys
+
+path = sys.argv[1]
+text = open(path).read()
+crypto = '        "-Xclang",\n        "+crypto",\n'
+aes = '        "-Xclang",\n        "-target-feature",\n        "-Xclang",\n        "+aes",\n'
+found = text.count(crypto)
+if found != 1:
+    sys.exit("crc32c BUILD.gn: expected one '+crypto' feature flag to extend, found %d" % found)
+open(path, "w").write(text.replace(crypto, crypto + aes))
+PY
+      grep -q '"+aes"' "$crc32c_gn"
+      echo "crc32c: added the +aes target feature for crc32c_arm64"
+    fi
+    ;;
+esac
+
 # NOTE(mroberts): Running hooks generates this file, but running hooks also
 # takes too long in CI; so do this manually.
 (cd build/util && vpython3 lastchange.py -o LASTCHANGE)
