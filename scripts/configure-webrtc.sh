@@ -38,38 +38,55 @@ case "$(uname -s)" in
     fi
 esac
 
-# macOS: let crc32c's arm64 file use the AES instructions it calls.
+# macOS: two small patches to libwebrtc M98's build files, so it compiles with
+# the clang in Xcode 16 (the macos-15 runner; the macos-14 image with Xcode 15,
+# which compiled it unpatched, has been withdrawn). Linux is left alone: those
+# builds use libwebrtc's bundled clang.
 #
-# What: adds the `+aes` target feature to the compiler flags of
-#       third_party/crc32c's crc32c_arm64 source set, beside the `+crc` and
-#       `+crypto` that libwebrtc M98 already passes.
-# Why:  crc32c_arm64.cc calls vmull_p64, which needs AES. M98 enables it
-#       through `+crypto`, and the clang in Xcode 16 no longer takes `+crypto`
-#       to include `+aes`, so the file fails with "always_inline function
-#       'vmull_p64' requires target feature 'aes'" (the macos-15 runner,
-#       2026-12-28). Chromium's current BUILD.gn carries this same extra flag.
-#       Only on macOS: the Linux builds use libwebrtc's bundled clang, which
-#       compiles the file as it is. Refuses to guess if the block is not the
-#       one expected, and does nothing when the flag is already there.
+# 1. third_party/crc32c: the crc32c_arm64 source set gets the `+aes` target
+#    feature beside `+crc` and `+crypto`. crc32c_arm64.cc calls vmull_p64,
+#    which needs AES; M98 enables it through `+crypto`, which this clang no
+#    longer takes to include `+aes` ("always_inline function 'vmull_p64'
+#    requires target feature 'aes'"). Chromium's current BUILD.gn carries the
+#    same extra flag.
+# 2. build/config/compiler: `-Wno-c++11-narrowing-const-reference` beside the
+#    `-Wno-c++11-narrowing` M98 already passes. Newer clang split that check in
+#    two and M98 silences only the first, so pc/stats_collector.cc fails with
+#    "non-constant-expression cannot be narrowed … in initializer list". The
+#    Windows build silences the same check (patch-compiler-warnings.ps1).
+#
+# Each patch does nothing when already applied, and stops the build if the
+# text it expects is not there exactly once, rather than guessing.
 case "$(uname -s)" in
   Darwin*)
-    crc32c_gn=third_party/crc32c/BUILD.gn
-    if ! grep -q '"+aes"' "$crc32c_gn"; then
-      python3 - "$crc32c_gn" <<'PY'
+    python3 - <<'PY'
 import sys
 
-path = sys.argv[1]
-text = open(path).read()
-crypto = '        "-Xclang",\n        "+crypto",\n'
-aes = '        "-Xclang",\n        "-target-feature",\n        "-Xclang",\n        "+aes",\n'
-found = text.count(crypto)
-if found != 1:
-    sys.exit("crc32c BUILD.gn: expected one '+crypto' feature flag to extend, found %d" % found)
-open(path, "w").write(text.replace(crypto, crypto + aes))
+# (file, text that means "already applied", text expected exactly once, text added after it)
+PATCHES = [
+    (
+        "third_party/crc32c/BUILD.gn",
+        '"+aes"',
+        '        "-Xclang",\n        "+crypto",\n',
+        '        "-Xclang",\n        "-target-feature",\n        "-Xclang",\n        "+aes",\n',
+    ),
+    (
+        "build/config/compiler/BUILD.gn",
+        '"-Wno-c++11-narrowing-const-reference"',
+        '      "-Wno-c++11-narrowing",\n',
+        '      "-Wno-c++11-narrowing-const-reference",\n',
+    ),
+]
+for path, applied, anchor, addition in PATCHES:
+    text = open(path).read()
+    if applied in text:
+        continue
+    found = text.count(anchor)
+    if found != 1:
+        sys.exit("%s: expected one place to patch, found %d" % (path, found))
+    open(path, "w").write(text.replace(anchor, anchor + addition))
+    print("patched %s: added %s" % (path, applied))
 PY
-      grep -q '"+aes"' "$crc32c_gn"
-      echo "crc32c: added the +aes target feature for crc32c_arm64"
-    fi
     ;;
 esac
 
