@@ -49,11 +49,16 @@ esac
 #    longer takes to include `+aes` ("always_inline function 'vmull_p64'
 #    requires target feature 'aes'"). Chromium's current BUILD.gn carries the
 #    same extra flag.
-# 2. build/config/compiler: `-Wno-c++11-narrowing-const-reference` beside the
-#    `-Wno-c++11-narrowing` M98 already passes. Newer clang split that check in
-#    two and M98 silences only the first, so pc/stats_collector.cc fails with
-#    "non-constant-expression cannot be narrowed … in initializer list". The
-#    Windows build silences the same check (patch-compiler-warnings.ps1).
+# 2. libwebrtc's own BUILD.gn: `-Wno-c++11-narrowing-const-reference` right
+#    after the `-Wc++11-narrowing` it turns ON for its own code. This clang
+#    treats the const-reference part of that check as an error, so
+#    pc/stats_collector.cc fails with "non-constant-expression cannot be
+#    narrowed … in initializer list". The later flag wins, so the rest of the
+#    check stays on. The Windows build silences the same check
+#    (patch-compiler-warnings.ps1). NOT build/config/compiler/BUILD.gn: that is
+#    Chromium's config for third-party code, which libwebrtc's own targets do
+#    not take their warnings from — a patch there (9a09c0e) changed nothing and
+#    the build failed in the same file.
 #
 # Each patch does nothing when already applied, and stops the build if the
 # text it expects is not there exactly once, rather than guessing.
@@ -71,10 +76,10 @@ PATCHES = [
         '        "-Xclang",\n        "-target-feature",\n        "-Xclang",\n        "+aes",\n',
     ),
     (
-        "build/config/compiler/BUILD.gn",
+        "BUILD.gn",
         '"-Wno-c++11-narrowing-const-reference"',
-        '      "-Wno-c++11-narrowing",\n',
-        '      "-Wno-c++11-narrowing-const-reference",\n',
+        '        "-Wc++11-narrowing",\n',
+        '        "-Wno-c++11-narrowing-const-reference",\n',
     ),
 ]
 for path, applied, anchor, addition in PATCHES:
